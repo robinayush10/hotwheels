@@ -1,5 +1,5 @@
 {
-  "webhookURL": "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN",
+  "webhookURL": "https://discord.com/api/webhooks/1580984221592191158/Zyht6hoZf0R6jh1K3vLnadvASC9XgVdV1LxdffYzCIQ3hNn8nLZMmgRL-r2XaTTga8JW",
   "scheduledMinutes": 10,
   "audioEnabled": true,
   "audioLoop": true,

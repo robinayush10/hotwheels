@@ -1,1 +1,8 @@
-
+{
+  "webhookURL": "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN",
+  "scheduledMinutes": 5,
+  "audioEnabled": true,
+  "audioLoop": false,
+  "mentionId": "1010134654998827038",
+  "defaultPincode": "700122"
+}

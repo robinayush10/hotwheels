@@ -1,5 +1,5 @@
 // Change this password to whatever you want
-const PASSWORD = "123";
+const PASSWORD = "github_pat_11A345343245675tirfgnetuhrio549ejfr54jd3ni459830239r4t5";
 
 let currentSha = null;
 let files = JSON.parse(localStorage.getItem("gh_simple_files") || '["products.json"]');

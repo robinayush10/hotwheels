@@ -48,30 +48,6 @@
 </head>
 <body>
   <div class="container">
-    <!-- Encrypted Token Vault -->
-    <div class="card">
-      <h2>
-        Token Vault
-        <span id="vaultBadge" class="badge">Locked</span>
-      </h2>
-      <div class="grid">
-        <div>
-          <label>Fine-Grained PAT (Only needed when saving new token)</label>
-          <input id="rawTokenInput" type="password" placeholder="github_pat_..." />
-        </div>
-        <div>
-          <label>Vault Passphrase (Encrypts / Unlocks PAT)</label>
-          <input id="passphraseInput" type="password" placeholder="Enter secret passphrase" onkeydown="if(event.key==='Enter') unlockVault()" />
-        </div>
-      </div>
-      <div class="actions">
-        <button onclick="saveEncryptedToken()">Encrypt &amp; Save Token</button>
-        <button class="secondary" onclick="unlockVault()">Unlock Vault</button>
-        <button class="secondary" onclick="lockVault()">Lock</button>
-        <button class="danger" onclick="wipeVault()">Wipe Stored Token</button>
-      </div>
-    </div>
-
     <!-- Connection & File Manager -->
     <div class="card">
       <h2>Repository &amp; Database Files</h2>
@@ -82,11 +58,15 @@
         </div>
         <div>
           <label>Database Repository Name</label>
-          <input id="repo" placeholder="my-private-db" />
+          <input id="repo" placeholder="my-json-db" />
         </div>
         <div>
           <label>Branch</label>
           <input id="branch" value="main" />
+        </div>
+        <div>
+          <label>Fine-Grained PAT (Saved locally)</label>
+          <input id="token" type="password" placeholder="github_pat_..." />
         </div>
       </div>
 
@@ -105,10 +85,11 @@
           <input id="newPathInput" placeholder="data/products.json" onkeydown="if(event.key==='Enter') addFilePath()" />
         </div>
         <button class="secondary" onclick="addFilePath()">+ Add File</button>
-        <button class="secondary" onclick="formatJson()">Format JSON</button>
+        <button class="secondary" onclick="clearToken()">Clear Token</button>
       </div>
 
       <div class="actions">
+        <button class="secondary" onclick="formatJson()">Format JSON</button>
         <span id="status">Ready</span>
       </div>
     </div>
@@ -120,7 +101,7 @@
         <span id="shaBadge" class="badge">No SHA</span>
         <span id="dirtyBadge" class="badge" style="display:none; color: var(--warn); border-color: var(--warn);">Unsaved changes</span>
       </h2>
-      <textarea id="editor" spellcheck="false" placeholder="Unlock your vault and select a file above..." oninput="markDirty(true)"></textarea>
+      <textarea id="editor" spellcheck="false" placeholder="Select or add a database file above..." oninput="markDirty(true)"></textarea>
       <div class="actions">
         <input id="commitMsg" style="max-width: 420px;" placeholder="Commit message (auto-generated if blank)" />
         <button onclick="saveFile()">Commit &amp; Save to GitHub</button>
@@ -129,17 +110,15 @@
   </div>
 
   <script>
-    const connFields = ['owner', 'repo', 'branch'];
+    const connFields = ['owner', 'repo', 'branch', 'token'];
     const DEFAULT_FILES = ['data/items.json', 'data/users.json'];
-    const VAULT_KEY = 'gh_db_enc_vault_v1';
 
-    let unlockedToken = '';
     let fileList = [];
     let currentSha = null;
     let isDirty = false;
     let lastSelectedPath = '';
 
-    // Restore non-sensitive repo metadata
+    // Restore saved connection settings from localStorage
     connFields.forEach(id => {
       const saved = localStorage.getItem('gh_db_' + id);
       if (saved) document.getElementById(id).value = saved;
@@ -148,128 +127,10 @@
       });
     });
 
-    // Web Crypto PBKDF2 + AES-GCM helpers
-    async function deriveAesKey(passphrase, saltBytes, iterations = 250000) {
-      const baseKey = await crypto.subtle.importKey(
-        'raw',
-        new TextEncoder().encode(passphrase),
-        'PBKDF2',
-        false,
-        ['deriveKey']
-      );
-      return crypto.subtle.deriveKey(
-        { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
-        baseKey,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-      );
-    }
-
-    function bytesToB64(bytes) {
-      let bin = '';
-      bytes.forEach(b => bin += String.fromCharCode(b));
-      return btoa(bin);
-    }
-
-    function b64ToBytes(b64) {
-      const bin = atob(b64);
-      return Uint8Array.from(bin, c => c.charCodeAt(0));
-    }
-
-    async function saveEncryptedToken() {
-      const rawToken = document.getElementById('rawTokenInput').value.trim();
-      const passphrase = document.getElementById('passphraseInput').value;
-      if (!rawToken || !passphrase) {
-        return setStatus('Enter both your PAT and a passphrase first', 'err');
-      }
-      try {
-        const salt = crypto.getRandomValues(new Uint8Array(16));
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const key = await deriveAesKey(passphrase, salt);
-        const cipherBuf = await crypto.subtle.encrypt(
-          { name: 'AES-GCM', iv },
-          key,
-          new TextEncoder().encode(rawToken)
-        );
-        const bundle = JSON.stringify({
-          v: 1,
-          salt: bytesToB64(salt),
-          iv: bytesToB64(iv),
-          data: bytesToB64(new Uint8Array(cipherBuf))
-        });
-        localStorage.setItem(VAULT_KEY, bundle);
-        unlockedToken = rawToken;
-        document.getElementById('rawTokenInput').value = '';
-        document.getElementById('passphraseInput').value = '';
-        updateVaultBadge();
-        setStatus('Token encrypted and saved to localStorage', 'ok');
-      } catch (err) {
-        setStatus('Encryption failed: ' + err.message, 'err');
-      }
-    }
-
-    async function unlockVault() {
-      const bundleJson = localStorage.getItem(VAULT_KEY);
-      if (!bundleJson) return setStatus('No encrypted token saved yet', 'warn');
-
-      const passphrase = document.getElementById('passphraseInput').value;
-      if (!passphrase) return setStatus('Enter your passphrase to unlock', 'err');
-
-      try {
-        const bundle = JSON.parse(bundleJson);
-        const key = await deriveAesKey(passphrase, b64ToBytes(bundle.salt));
-        const plainBuf = await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv: b64ToBytes(bundle.iv) },
-          key,
-          b64ToBytes(bundle.data)
-        );
-        unlockedToken = new TextDecoder().decode(plainBuf);
-        document.getElementById('passphraseInput').value = '';
-        updateVaultBadge();
-        setStatus('Vault unlocked in memory', 'ok');
-      } catch {
-        setStatus('Wrong passphrase or corrupted vault data', 'err');
-      }
-    }
-
-    function lockVault() {
-      unlockedToken = '';
-      updateVaultBadge();
-      setStatus('Vault locked');
-    }
-
-    function wipeVault() {
-      unlockedToken = '';
-      localStorage.removeItem(VAULT_KEY);
-      updateVaultBadge();
-      setStatus('Encrypted token deleted from browser');
-    }
-
-    function updateVaultBadge() {
-      const badge = document.getElementById('vaultBadge');
-      const hasSaved = !!localStorage.getItem(VAULT_KEY);
-      if (unlockedToken) {
-        badge.textContent = 'Unlocked (In Memory)';
-        badge.style.color = 'var(--success)';
-        badge.style.borderColor = 'var(--success)';
-      } else if (hasSaved) {
-        badge.textContent = 'Locked (Encrypted in Storage)';
-        badge.style.color = 'var(--warn)';
-        badge.style.borderColor = 'var(--warn)';
-      } else {
-        badge.textContent = 'Empty (No Token Saved)';
-        badge.style.color = 'var(--muted)';
-        badge.style.borderColor = 'var(--border)';
-      }
-    }
-
-    // File list & GitHub API operations
     function initFileList() {
       const savedList = localStorage.getItem('gh_db_files');
       fileList = savedList ? JSON.parse(savedList) : [...DEFAULT_FILES];
       renderDropdown(localStorage.getItem('gh_db_active_file') || fileList[0] || '');
-      updateVaultBadge();
     }
 
     function saveFileList() {
@@ -322,8 +183,9 @@
     }
 
     function getHeaders() {
+      const token = document.getElementById('token').value.trim();
       const headers = { 'Accept': 'application/vnd.github+json' };
-      if (unlockedToken) headers['Authorization'] = `Bearer ${unlockedToken}`;
+      if (token) headers['Authorization'] = `Bearer ${token}`;
       return headers;
     }
 
@@ -370,7 +232,6 @@
       const path = document.getElementById('fileSelect').value;
       const branch = document.getElementById('branch').value.trim() || 'main';
       if (!path) return setStatus('No file selected', 'err');
-      if (!unlockedToken) return setStatus('Unlock your token vault first', 'warn');
 
       setStatus(`Loading ${path}...`);
       try {
@@ -413,7 +274,6 @@
     }
 
     async function saveFile() {
-      if (!unlockedToken) return setStatus('Unlock your token vault first', 'warn');
       const path = document.getElementById('fileSelect').value;
       if (!path) return setStatus('No file selected', 'err');
 
@@ -456,6 +316,12 @@
       } catch (err) {
         setStatus(err.message, 'err');
       }
+    }
+
+    function clearToken() {
+      localStorage.removeItem('gh_db_token');
+      document.getElementById('token').value = '';
+      setStatus('Token removed from browser storage');
     }
 
     initFileList();

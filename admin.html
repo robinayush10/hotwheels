@@ -1,1 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitHub Multi-File DB Admin</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --danger: #ef4444;
+      --success: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 1000px; margin: 0 auto; display: grid; gap: 20px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    h2 { margin: 0 0 16px; font-size: 1.1rem; display: flex; align-items: center; gap: 10px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .file-bar { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: end; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
+    input, select, textarea {
+      width: 100%; background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); padding: 8px 10px; border-radius: 6px; font-size: 0.9rem;
+    }
+    textarea { font-family: ui-monospace, SFMono-Regular, monospace; min-height: 380px; resize: vertical; line-height: 1.45; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
+    button {
+      background: var(--accent); color: white; border: none; padding: 9px 15px;
+      border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 0.85rem;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
+    button.danger { background: var(--danger); }
+    #status { font-size: 0.85rem; margin-left: auto; color: var(--muted); }
+    .ok { color: var(--success) !important; }
+    .err { color: var(--danger) !important; }
+    .warn { color: var(--warn) !important; }
+    .badge { font-size: 0.75rem; color: var(--muted); font-weight: normal; background: var(--bg); padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Connection & File Manager -->
+    <div class="card">
+      <h2>Repository &amp; Database Files</h2>
+      <div class="grid">
+        <div>
+          <label>GitHub Username / Org</label>
+          <input id="owner" placeholder="octocat" />
+        </div>
+        <div>
+          <label>Repository Name</label>
+          <input id="repo" placeholder="my-json-db" />
+        </div>
+        <div>
+          <label>Branch</label>
+          <input id="branch" value="main" />
+        </div>
+        <div>
+          <label>Fine-Grained PAT</label>
+          <input id="token" type="password" placeholder="github_pat_..." />
+        </div>
+      </div>
 
+      <!-- Multi-file selector -->
+      <div class="file-bar">
+        <div>
+          <label>Active Database File</label>
+          <select id="fileSelect" onchange="onSelectFile()"></select>
+        </div>
+        <button onclick="loadFile()">Reload File</button>
+        <button class="danger" onclick="removeCurrentPath()">Remove from List</button>
+      </div>
+
+      <!-- Add new path to dropdown -->
+      <div class="file-bar" style="border-top: none; padding-top: 0; margin-top: 10px;">
+        <div>
+          <label>Add File Path to List (e.g., data/users.json)</label>
+          <input id="newPathInput" placeholder="data/products.json" onkeydown="if(event.key==='Enter') addFilePath()" />
+        </div>
+        <button class="secondary" onclick="addFilePath()">+ Add File</button>
+        <button class="secondary" onclick="clearCredentials()">Clear Token</button>
+      </div>
+
+      <div class="actions">
+        <button class="secondary" onclick="formatJson()">Format JSON</button>
+        <span id="status">Ready</span>
+      </div>
+    </div>
+
+    <!-- Editor -->
+    <div class="card">
+      <h2>
+        Editing: <span id="activeFileName" style="color: var(--accent);">None</span>
+        <span id="shaBadge" class="badge">No SHA</span>
+        <span id="dirtyBadge" class="badge" style="display:none; color: var(--warn); border-color: var(--warn);">Unsaved changes</span>
+      </h2>
+      <textarea id="editor" spellcheck="false" placeholder="Select or add a database file above..." oninput="markDirty(true)"></textarea>
+      <div class="actions">
+        <input id="commitMsg" style="max-width: 420px;" placeholder="Commit message (auto-generated if blank)" />
+        <button onclick="saveFile()">Commit &amp; Save to GitHub</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const connFields = ['owner', 'repo', 'branch', 'token'];
+    const DEFAULT_FILES = ['data/items.json', 'data/users.json'];
+    let fileList = [];
+    let currentSha = null;
+    let isDirty = false;
+    let lastSelectedPath = '';
+
+    // Initialize saved connection settings
+    connFields.forEach(id => {
+      const saved = localStorage.getItem('gh_db_' + id);
+      if (saved) document.getElementById(id).value = saved;
+      document.getElementById(id).addEventListener('input', e => {
+        localStorage.setItem('gh_db_' + id, e.target.value.trim());
+      });
+    });
+
+    // Initialize saved file list
+    function initFileList() {
+      const savedList = localStorage.getItem('gh_db_files');
+      fileList = savedList ? JSON.parse(savedList) : [...DEFAULT_FILES];
+      renderDropdown(localStorage.getItem('gh_db_active_file') || fileList[0] || '');
+    }
+
+    function saveFileList() {
+      localStorage.setItem('gh_db_files', JSON.stringify(fileList));
+    }
+
+    function renderDropdown(selectedPath) {
+      const select = document.getElementById('fileSelect');
+      select.innerHTML = '';
+      fileList.forEach(path => {
+        const opt = document.createElement('option');
+        opt.value = path;
+        opt.textContent = path;
+        if (path === selectedPath) opt.selected = true;
+        select.appendChild(opt);
+      });
+      lastSelectedPath = select.value;
+      document.getElementById('activeFileName').textContent = select.value || 'None';
+    }
+
+    function markDirty(dirty) {
+      isDirty = dirty;
+      document.getElementById('dirtyBadge').style.display = dirty ? 'inline-block' : 'none';
+    }
+
+    function setStatus(msg, type = '') {
+      const el = document.getElementById('status');
+      el.textContent = msg;
+      el.className = type;
+    }
+
+    function encodeBase64(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      bytes.forEach(b => bin += String.fromCharCode(b));
+      return btoa(bin);
+    }
+
+    function decodeBase64(b64) {
+      const bin = atob(b64.replace(/\n/g, ''));
+      const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+      return new TextDecoder().decode(bytes);
+    }
+
+    function getApiUrl(path) {
+      const owner = document.getElementById('owner').value.trim();
+      const repo = document.getElementById('repo').value.trim();
+      const cleanPath = path.replace(/^\/+/, '');
+      return `https://api.github.com/repos/${owner}/${repo}/contents/${cleanPath}`;
+    }
+
+    function getHeaders() {
+      const token = document.getElementById('token').value.trim();
+      const headers = { 'Accept': 'application/vnd.github+json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      return headers;
+    }
+
+    async function onSelectFile() {
+      const select = document.getElementById('fileSelect');
+      if (isDirty && !confirm('You have unsaved changes. Switch files and discard them?')) {
+        select.value = lastSelectedPath;
+        return;
+      }
+      lastSelectedPath = select.value;
+      localStorage.setItem('gh_db_active_file', lastSelectedPath);
+      document.getElementById('activeFileName').textContent = lastSelectedPath;
+      await loadFile();
+    }
+
+    function addFilePath() {
+      const input = document.getElementById('newPathInput');
+      const newPath = input.value.trim().replace(/^\/+/, '');
+      if (!newPath) return;
+
+      if (!fileList.includes(newPath)) {
+        fileList.push(newPath);
+        saveFileList();
+      }
+      input.value = '';
+      renderDropdown(newPath);
+      localStorage.setItem('gh_db_active_file', newPath);
+      loadFile();
+    }
+
+    function removeCurrentPath() {
+      const current = document.getElementById('fileSelect').value;
+      if (!current) return;
+      fileList = fileList.filter(p => p !== current);
+      saveFileList();
+      renderDropdown(fileList[0] || '');
+      document.getElementById('editor').value = '';
+      currentSha = null;
+      document.getElementById('shaBadge').textContent = 'No SHA';
+      markDirty(false);
+    }
+
+    async function loadFile() {
+      const path = document.getElementById('fileSelect').value;
+      const branch = document.getElementById('branch').value.trim() || 'main';
+      if (!path) return setStatus('No file selected', 'err');
+
+      setStatus(`Loading ${path}...`);
+      try {
+        const res = await fetch(`${getApiUrl(path)}?ref=${encodeURIComponent(branch)}`, {
+          headers: getHeaders(),
+          cache: 'no-store'
+        });
+
+        if (res.status === 404) {
+          currentSha = null;
+          document.getElementById('shaBadge').textContent = 'New File';
+          document.getElementById('editor').value = '[\n  \n]';
+          markDirty(true);
+          setStatus('File does not exist yet — click Save to create it', 'warn');
+          return;
+        }
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to load file');
+
+        currentSha = data.sha;
+        document.getElementById('shaBadge').textContent = `SHA: ${currentSha.slice(0, 7)}`;
+        document.getElementById('editor').value = decodeBase64(data.content);
+        markDirty(false);
+        setStatus(`Loaded ${path}`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    function formatJson() {
+      try {
+        const parsed = JSON.parse(document.getElementById('editor').value);
+        document.getElementById('editor').value = JSON.stringify(parsed, null, 2);
+        markDirty(true);
+        setStatus('Formatted valid JSON', 'ok');
+      } catch (err) {
+        setStatus('Invalid JSON: ' + err.message, 'err');
+      }
+    }
+
+    async function saveFile() {
+      const path = document.getElementById('fileSelect').value;
+      if (!path) return setStatus('No file selected', 'err');
+
+      const rawText = document.getElementById('editor').value;
+      if (path.endsWith('.json')) {
+        try {
+          JSON.parse(rawText);
+        } catch (err) {
+          setStatus('Blocked save — Invalid JSON: ' + err.message, 'err');
+          return;
+        }
+      }
+
+      const branch = document.getElementById('branch').value.trim() || 'main';
+      const customMsg = document.getElementById('commitMsg').value.trim();
+      const message = customMsg || `${currentSha ? 'Update' : 'Create'} ${path}`;
+
+      setStatus(`Saving ${path}...`);
+      try {
+        const payload = {
+          message,
+          content: encodeBase64(rawText),
+          branch
+        };
+        if (currentSha) payload.sha = currentSha;
+
+        const res = await fetch(getApiUrl(path), {
+          method: 'PUT',
+          headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Commit failed');
+
+        currentSha = data.content.sha;
+        document.getElementById('shaBadge').textContent = `SHA: ${currentSha.slice(0, 7)}`;
+        document.getElementById('commitMsg').value = '';
+        markDirty(false);
+        setStatus(`Saved ${path} (${currentSha.slice(0, 7)})`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    function clearCredentials() {
+      localStorage.removeItem('gh_db_token');
+      document.getElementById('token').value = '';
+      setStatus('Token removed from browser storage');
+    }
+
+    initFileList();
+  </script>
+</body>
+</html>

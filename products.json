@@ -2,7 +2,7 @@
   "status": "disabled",
   "productIds": [
     25045161, //Nissan Skyline GTR (BNR34)
-    //25053204, BMW M4 GT3
+    25053204, //BMW M4 GT3
     25045656 //Porsche 911 GT3RS
   ]
 }
